@@ -4,9 +4,9 @@ build-backend = "hatchling.build"
 
 [project]
 name = "motulator-impedance"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
-    "motulator>=0.29.0,<0.30",
+    "motulator>=0.30.0,<0.31",
     "numpy>=2.0",
     "scipy",
     "matplotlib",

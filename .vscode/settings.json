@@ -1,0 +1,63 @@
+{
+    "editor.rulers": [
+        88,
+    ],
+    "editor.formatOnType": false,
+    "editor.formatOnSave": true,
+    "editor.formatOnSaveMode": "file",
+    "editor.codeActionsOnSave": {
+        "source.fixAll.markdownlint": "explicit"
+    },
+    "editor.defaultFormatter": "charliermarsh.ruff",
+    "[python]": {
+        "editor.defaultFormatter": "charliermarsh.ruff",
+        "editor.formatOnSave": true,
+        "editor.codeActionsOnSave": {
+            "source.fixAll.ruff": "explicit",
+            "source.organizeImports.ruff": "explicit"
+        }
+    },
+    "ruff.lineLength": 88,
+    "esbonio.sphinx.confDir": "${workspaceFolder}/docs/source",
+    "cSpell.words": [
+        "autoapi",
+        "axhline",
+        "bibtex",
+        "feedforward",
+        "figsize",
+        "Hinkkanen",
+        "interp",
+        "intersphinx",
+        "Kukkola",
+        "linalg",
+        "linestyle",
+        "loglog",
+        "mathbf",
+        "mathjax",
+        "mathrm",
+        "matplotlib",
+        "motulator",
+        "ndarray",
+        "numpy",
+        "numpydoc",
+        "pylint",
+        "Pyright",
+        "pytest",
+        "rtol",
+        "scipy",
+        "semilogx",
+        "Tiitinen",
+        "titlesonly",
+        "toctree",
+        "usetex",
+        "xlabel",
+        "xlim",
+        "xtick",
+        "xticks",
+        "ylabel",
+        "ylabels",
+        "ylim",
+        "ytick",
+        "yticks"
+    ],
+}

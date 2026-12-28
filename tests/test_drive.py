@@ -30,10 +30,9 @@ def test_mechanical_impedance_of_open_loop_vhz() -> None:
     )
     ctrl.set_speed_ref(w_s / n_p)
     freqs = np.array([10.0, 100.0])
-    meas_cfg = drive.MeasurementCfg(
-        abs_w_e=0.5, freqs=freqs, t0=0.5, t1=0.2, multiprocess=False
+    res = drive.measure_mechanical_impedance(
+        mdl, ctrl, 0.5, freqs, t0=0.5, t1=0.2, multiprocess=False
     )
-    res = drive.measure_mechanical_impedance(mdl, ctrl, meas_cfg)
 
     # Linearized model in coordinates rotating at w_s, the real state vector being
     # [Re{psi_s}, Re{psi_R}, Im{psi_s}, Im{psi_R}]
@@ -84,15 +83,15 @@ def test_failed_simulation_raises() -> None:
         model.ExternalRotorSpeed(70.0),
         model.VoltageSourceConverter(u_dc=540),
     )
-    cfg = im_control.ObserverBasedVHzControllerCfg(psi_s_nom=1.04, i_s_max=10.6)
-    ctrl = _FailingControlSystem(im_control.ObserverBasedVHzController(PAR, cfg))
+    reference_gen = im_control.FluxReferenceGenerator(PAR, psi_s_nom=1.04, i_s_max=10.6)
+    vhz_ctrl = im_control.ObserverBasedVHzController(PAR, reference_gen)
+    ctrl = _FailingControlSystem(vhz_ctrl)
     ctrl.set_speed_ref(70.0)
     ctrl.t_fail = 0.15  # After the operating point
-    meas_cfg = drive.MeasurementCfg(
-        abs_w_e=0.5, freqs=np.array([10.0]), t0=0.1, t1=0.1, multiprocess=False
-    )
     with pytest.raises(RuntimeError, match="simulation failed"):
-        drive.measure_mechanical_impedance(mdl, ctrl, meas_cfg)
+        drive.measure_mechanical_impedance(
+            mdl, ctrl, 0.5, np.array([10.0]), t0=0.1, t1=0.1, multiprocess=False
+        )
 
 
 def test_mechanics_must_be_external_rotor_speed() -> None:
@@ -102,8 +101,9 @@ def test_mechanics_must_be_external_rotor_speed() -> None:
         model.MechanicalSystem(J=0.015),
         model.VoltageSourceConverter(u_dc=540),
     )
-    cfg = im_control.ObserverBasedVHzControllerCfg(psi_s_nom=1.04, i_s_max=10.6)
-    ctrl = im_control.VHzControlSystem(im_control.ObserverBasedVHzController(PAR, cfg))
+    reference_gen = im_control.FluxReferenceGenerator(PAR, psi_s_nom=1.04, i_s_max=10.6)
+    vhz_ctrl = im_control.ObserverBasedVHzController(PAR, reference_gen)
+    ctrl = im_control.VHzControlSystem(vhz_ctrl)
     ctrl.set_speed_ref(50.0)
     with pytest.raises(TypeError, match="ExternalRotorSpeed"):
-        drive.measure_mechanical_impedance(mdl, ctrl, drive.MeasurementCfg(abs_w_e=1))
+        drive.measure_mechanical_impedance(mdl, ctrl, abs_w_e=1)

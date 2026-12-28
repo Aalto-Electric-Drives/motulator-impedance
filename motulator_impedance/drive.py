@@ -14,22 +14,21 @@ References
 
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from functools import partial
 
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.axes import Axes
 from matplotlib.ticker import MaxNLocator
-from motulator.common.utils import set_style
+from motulator.common.utils import harmonics, set_style
 from motulator.drive.control.im import VectorControlSystem, VHzControlSystem
 from motulator.drive.model import Drive, ExternalRotorSpeed
-from scipy.integrate import trapezoid
 
 from motulator_impedance._sweep import (
     dft,
-    empty_array,
     evaluation_points,
     run_frequency_sweep,
     sampling_period,
@@ -41,12 +40,107 @@ DriveControlSystem = VectorControlSystem | VHzControlSystem
 
 # %%
 @dataclass
-class MeasurementCfg:
+class MechanicalImpedance:
     """
-    Configuration of the mechanical impedance measurement.
+    Measured mechanical impedance.
+
+    Contains fields for the excitation frequency `f_e`, the mechanical impedance `Z_M`,
+    and the operating-point rotor speed `w_M0` and electromagnetic torque `tau_M0`. The
+    results can be saved, e.g., by ``scipy.io.savemat(path, dataclasses.asdict(res))``.
+
+    """
+
+    f_e: np.ndarray
+    Z_M: np.ndarray
+    w_M0: float
+    tau_M0: float
+
+
+@dataclass
+class _SpeedExcitation:
+    """Rotor speed ``w_M0 + abs_w_e*cos(2*pi*f_e*t)`` (mechanical rad/s)."""
+
+    w_M0: float
+    abs_w_e: float
+    f_e: float
+
+    def __call__(self, t: float) -> float:
+        return self.w_M0 + self.abs_w_e * np.cos(2 * np.pi * self.f_e * t)
+
+
+# %%
+def _operating_point(
+    mdl: Drive, ctrl: DriveControlSystem, t0: float, N_eval: int
+) -> tuple[Drive, DriveControlSystem, float, float, float]:
+    """
+    Simulate the system to the operating point.
+
+    Returns the model and the control system at the operating point, the rotor speed
+    (mechanical rad/s), the torque (Nm), and the sampling period (s).
+
+    """
+    if not isinstance(mdl.mechanics, ExternalRotorSpeed):
+        raise TypeError("The rotor speed must be imposed by ExternalRotorSpeed")
+    mdl, ctrl = deepcopy((mdl, ctrl))  # Together, since they can share sensors
+    res = simulate(mdl, ctrl, t0, N_eval)
+
+    # Torque averaged over the last sampling period
+    T_s = sampling_period(res)
+    tau_M0 = float(harmonics(res.mdl.t, res.mdl.machine.tau_M, 1 / T_s, 0))
+    return mdl, ctrl, mdl.mechanics.out.w_M, tau_M0, T_s
+
+
+def _measure_at_frequency(
+    excitation: tuple[float, float],
+    mdl0: Drive,
+    ctrl0: DriveControlSystem,
+    w_M0: float,
+    T_s: float,
+    t1: float,
+    N_eval: int,
+    n_periods: int,
+    window: bool,
+) -> complex:
+    """Compute the mechanical impedance at a single frequency."""
+    f_e, abs_w_e = excitation
+    mdl, ctrl = deepcopy((mdl0, ctrl0))
+    mdl.mechanics.w_M = _SpeedExcitation(w_M0, abs_w_e, f_e)
+    N_eval = evaluation_points(N_eval, f_e, T_s)
+    res = simulate(mdl, ctrl, mdl.t0 + t1 + n_periods / f_e, N_eval, f_e)
+    tau_M = dft(res.mdl.t, res.mdl.machine.tau_M, f_e, n_periods, window)
+    w_M = dft(res.mdl.t, res.mdl.mechanics.w_M, f_e, n_periods, window)
+    return -tau_M / w_M
+
+
+# %%
+def measure_mechanical_impedance(
+    mdl: Drive,
+    ctrl: DriveControlSystem,
+    abs_w_e: float,
+    freqs: np.ndarray | None = None,
+    amplitude_multiplier: float = 5.0,
+    t0: float = 1.0,
+    t1: float = 0.5,
+    N_eval: int = 10,
+    n_periods_excitation: int = 4,
+    use_window: bool = True,
+    multiprocess: bool = True,
+) -> MechanicalImpedance:
+    """
+    Measure the mechanical impedance.
+
+    The rotor speed is imposed by the `ExternalRotorSpeed` model of `mdl`, i.e., no
+    mechanical system is used. The system is first simulated to the operating point,
+    given by the rotor speed and the references of the control system. Then,
+    small-signal speed excitations are injected and the impedance is computed from the
+    electromagnetic torque response at each excitation frequency.
 
     Parameters
     ----------
+    mdl : Drive
+        Continuous-time system model, whose mechanics is `ExternalRotorSpeed`.
+    ctrl : VectorControlSystem | VHzControlSystem
+        Discrete-time control system.
     abs_w_e : float
         Magnitude of the rotor speed excitation (mechanical rad/s) at the first
         frequency.
@@ -69,8 +163,10 @@ class MeasurementCfg:
         high excitation frequencies, so that each excitation period has at least 10
         points.
     n_periods_excitation : int, optional
-        Number of excitation signal periods used in calculating the DFT, defaults to 4.
-        At least 3 are needed if `use_window` is True.
+        Number of excitation periods used in calculating the discrete Fourier transform
+        (DFT), defaults to 4. At least 3 are needed if `use_window` is True.
+    use_window : bool, optional
+        If True, a window function is used in calculating the DFT, defaults to True.
     multiprocess : bool, optional
         If True, the frequencies are simulated in parallel using all available CPU
         cores, defaults to True. The model and the control system are copied to the
@@ -78,115 +174,6 @@ class MeasurementCfg:
         functions (e.g., as references) cannot be pickled, but module-level functions
         can. In a script, call the measurement under `if __name__ == "__main__":`,
         as in the examples.
-    use_window : bool, optional
-        Whether to use window function for calculating DFT, defaults to True.
-
-    """
-
-    abs_w_e: float
-    freqs: np.ndarray = field(default_factory=lambda: np.geomspace(1, 1e3, 100))
-    amplitude_multiplier: float = 5.0
-    t0: float = 1.0
-    t1: float = 0.5
-    N_eval: int = 10
-    n_periods_excitation: int = 4
-    multiprocess: bool = True
-    use_window: bool = True
-
-
-@dataclass
-class MechanicalImpedance:
-    """
-    Measured mechanical impedance.
-
-    Contains fields for the excitation frequency `f_e`, the mechanical impedance `Z_M`,
-    and the operating-point rotor speed `w_M0` and electromagnetic torque `tau_M0`. The
-    results can be saved, e.g., by ``scipy.io.savemat(path, dataclasses.asdict(res))``.
-
-    """
-
-    f_e: np.ndarray = field(default_factory=empty_array)
-    Z_M: np.ndarray = field(default_factory=empty_array)
-    w_M0: float = 0.0
-    tau_M0: float = 0.0
-
-
-@dataclass
-class _SpeedExcitation:
-    """Rotor speed ``w_M0 + abs_w_e*cos(2*pi*f_e*t)`` (mechanical rad/s)."""
-
-    w_M0: float
-    abs_w_e: float
-    f_e: float
-
-    def __call__(self, t: float) -> float:
-        return self.w_M0 + self.abs_w_e * np.cos(2 * np.pi * self.f_e * t)
-
-
-# %%
-def _operating_point(
-    mdl: Drive, ctrl: DriveControlSystem, cfg: MeasurementCfg
-) -> tuple[Drive, DriveControlSystem, MechanicalImpedance, float]:
-    """Simulate the system to the operating point, giving also the sampling period."""
-    if not isinstance(mdl.mechanics, ExternalRotorSpeed):
-        raise TypeError("The rotor speed must be imposed by ExternalRotorSpeed")
-    mdl, ctrl = deepcopy(mdl), deepcopy(ctrl)
-    res = simulate(mdl, ctrl, cfg.t0, cfg.N_eval)
-
-    # Torque averaged over the last sampling period, whose end point is the final
-    # state (not included in the results if N_eval is given)
-    k = res.mdl.t >= res.ctrl.t[-1]
-    t = np.append(res.mdl.t[k], mdl.t0)
-    tau_M = np.append(res.mdl.machine.tau_M[k], mdl.machine.out.tau_M)
-    tau_M0 = trapezoid(tau_M, t) / (t[-1] - t[0])
-    operating_point = MechanicalImpedance(
-        w_M0=mdl.mechanics.out.w_M, tau_M0=float(tau_M0)
-    )
-    return mdl, ctrl, operating_point, sampling_period(res)
-
-
-def _measure_at_frequency(
-    cfg: MeasurementCfg,
-    mdl0: Drive,
-    ctrl0: DriveControlSystem,
-    w_M0: float,
-    T_s: float,
-    excitation: tuple[float, float],
-) -> complex:
-    """Compute the mechanical impedance at a single frequency."""
-    f_e, abs_w_e = excitation
-    mdl, ctrl = deepcopy(mdl0), deepcopy(ctrl0)
-    mdl.mechanics.w_M = _SpeedExcitation(w_M0, abs_w_e, f_e)
-    T = cfg.n_periods_excitation / f_e
-    N_eval = evaluation_points(cfg.N_eval, f_e, T_s)
-    res = simulate(mdl, ctrl, mdl.t0 + cfg.t1 + T, N_eval, f_e)
-    t, w = res.mdl.t, cfg.use_window
-    tau_M = dft(t, res.mdl.machine.tau_M, f_e, T, w)
-    w_M = dft(t, res.mdl.mechanics.w_M, f_e, T, w)
-    return -tau_M / w_M
-
-
-# %%
-def measure_mechanical_impedance(
-    mdl: Drive, ctrl: DriveControlSystem, cfg: MeasurementCfg
-) -> MechanicalImpedance:
-    """
-    Measure the mechanical impedance.
-
-    The rotor speed is imposed by the `ExternalRotorSpeed` model of `mdl`, i.e., no
-    mechanical system is used. The system is first simulated to the operating point,
-    given by the rotor speed and the references of the control system. Then,
-    small-signal speed excitations are injected and the impedance is computed from the
-    electromagnetic torque response at each excitation frequency.
-
-    Parameters
-    ----------
-    mdl : Drive
-        Continuous-time system model, whose mechanics is `ExternalRotorSpeed`.
-    ctrl : VectorControlSystem | VHzControlSystem
-        Discrete-time control system.
-    cfg : MeasurementCfg
-        Measurement configuration.
 
     Returns
     -------
@@ -200,20 +187,31 @@ def measure_mechanical_impedance(
     system, a drive whose mechanical impedance is passive at all frequencies is stable.
 
     """
-    mdl0, ctrl0, res, T_s = _operating_point(mdl, ctrl, cfg)
-    n_freqs = np.size(cfg.freqs)
-    amplitudes = cfg.abs_w_e * np.linspace(1.0, cfg.amplitude_multiplier, n_freqs)
-    excitations = list(zip(cfg.freqs, amplitudes, strict=True))
-    task = partial(_measure_at_frequency, cfg, mdl0, ctrl0, res.w_M0, T_s)
-    res.Z_M = np.array(run_frequency_sweep(task, excitations, cfg.multiprocess))
-    res.f_e = np.array(cfg.freqs, dtype=float)  # A copy, independent of cfg
-    return res
+    # A copy of the frequencies, stored in the results
+    freqs = np.geomspace(1, 1e3, 100) if freqs is None else np.array(freqs, dtype=float)
+    amplitudes = abs_w_e * np.linspace(1.0, amplitude_multiplier, len(freqs))
+    mdl0, ctrl0, w_M0, tau_M0, T_s = _operating_point(mdl, ctrl, t0, N_eval)
+    task = partial(
+        _measure_at_frequency,
+        mdl0=mdl0,
+        ctrl0=ctrl0,
+        w_M0=w_M0,
+        T_s=T_s,
+        t1=t1,
+        N_eval=N_eval,
+        n_periods=n_periods_excitation,
+        window=use_window,
+    )
+    excitations = list(zip(freqs, amplitudes, strict=True))
+    Z_M = np.array(run_frequency_sweep(task, excitations, multiprocess))
+    return MechanicalImpedance(freqs, Z_M, w_M0, tau_M0)
 
 
 # %%
 def plot_mechanical_impedance(
-    res: MechanicalImpedance | Mapping[str, MechanicalImpedance], latex: bool = False
-) -> None:
+    res: MechanicalImpedance | Mapping[str, MechanicalImpedance],
+    axes: Sequence[Axes] | None = None,
+) -> list[Axes]:
     """
     Plot the magnitude and phase of the mechanical impedance.
 
@@ -224,13 +222,21 @@ def plot_mechanical_impedance(
     ----------
     res : MechanicalImpedance | Mapping[str, MechanicalImpedance]
         Mechanical impedance, or several results by their legend labels.
-    latex : bool, optional
-        Use latex for plots, defaults to False.
+    axes : Sequence[~matplotlib.axes.Axes], optional
+        Two axes to plot on. If not given, a new figure is created.
+
+    Returns
+    -------
+    list[~matplotlib.axes.Axes]
+        Axes of the magnitude and the phase.
 
     """
-    set_style(latex)
+    if axes is None:
+        set_style(plt.rcParams["text.usetex"])  # Keeps the choice of the LaTeX style
+        _, (ax1, ax2) = plt.subplots(2, 1, sharex=True)
+    else:
+        ax1, ax2 = axes
     results = res if isinstance(res, Mapping) else {"": res}
-    _, (ax1, ax2) = plt.subplots(2, 1, sharex=True)
     phases = []
     for label, res_k in results.items():
         phases.append(np.angle(res_k.Z_M, deg=True))
@@ -244,7 +250,8 @@ def plot_mechanical_impedance(
     # Ticks at multiples of 15° for the ranges that include -90° or 90°
     ax2.yaxis.set_major_locator(MaxNLocator(nbins=6, steps=[1.5, 3, 4.5, 9]))
     ax2.set_xlabel("Frequency (Hz)")
-    ax2.margins(x=0)
+    for ax in (ax1, ax2):
+        ax.margins(x=0)
     if isinstance(res, Mapping):
         ax1.legend()
-    plt.show()
+    return [ax1, ax2]

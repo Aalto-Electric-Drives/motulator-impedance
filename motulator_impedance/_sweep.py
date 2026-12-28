@@ -1,4 +1,4 @@
-"""Frequency sweep by signal injection and the single-frequency Fourier transform."""
+"""Frequency sweep by signal injection."""
 
 import multiprocessing as mp
 from collections.abc import Callable, Sequence
@@ -8,10 +8,12 @@ from time import time
 from typing import Any
 
 import numpy as np
-from motulator.common.model import Simulation, SimulationResults, SolverCfg
-from scipy.integrate import trapezoid
+from motulator.common.model import Simulation, SimulationResults
+from motulator.common.utils import harmonics
 
 STEPS_PER_PERIOD = 10  # Minimum number of solver steps per excitation period
+# Fourier coefficients of the Blackman window, normalized by its mean
+WINDOW = np.array([0.04, -0.25, 0.42, -0.25, 0.04]) / 0.42
 
 # Task of a worker process, set by the pool initializer. The task contains the model
 # and the control system, which are thus passed to each worker process once, not for
@@ -29,11 +31,6 @@ def _run_task(excitation: Any) -> Any:
     return _task(excitation)
 
 
-def empty_array() -> np.ndarray:
-    """Return an empty array (a default factory of the results)."""
-    return np.array([])
-
-
 def simulate(
     mdl: Any, ctrl: Any, t_stop: float, N_eval: int, f_e: float | None = None
 ) -> SimulationResults:
@@ -45,8 +42,8 @@ def simulate(
     frequencies near the sampling frequency.
 
     """
-    cfg = None if f_e is None else SolverCfg(max_step=1 / (STEPS_PER_PERIOD * f_e))
-    sim = Simulation(mdl, ctrl, show_progress=False, cfg=cfg)
+    max_step = None if f_e is None else 1 / (STEPS_PER_PERIOD * f_e)
+    sim = Simulation(mdl, ctrl, show_progress=False, max_step=max_step)
     res = sim.simulate(t_stop=t_stop, N_eval=N_eval)
     if not res.success:
         raise RuntimeError(f"The simulation failed at {mdl.t0:.4g} s, see the warning")
@@ -72,55 +69,26 @@ def evaluation_points(N_eval: int, f_e: float, T_s: float) -> int:
 
 # %%
 def dft(
-    t: np.ndarray, x: np.ndarray, f: float, T: float, window: bool = False
+    t: np.ndarray, x: np.ndarray, f_e: float, n_periods: int, window: bool
 ) -> complex:
     """
-    Single-frequency Fourier transform.
+    Fourier coefficient of a signal at the excitation frequency.
 
-    Calculates the complex amplitude of the frequency component `f` of the signal `x`
-    over the last time span `T`, which should be an integer number of periods. The
-    transform is computed with the trapezoidal rule from the time instants `t`, which
-    need not be evenly spaced.
-
-    Parameters
-    ----------
-    t : ndarray
-        Time instants (s).
-    x : ndarray
-        Signal.
-    f : float
-        Frequency (Hz).
-    T : float
-        Time span (s).
-    window : bool, optional
-        Use the Blackman window, defaults to False. The window suppresses the leakage
-        from the components that are not periodic in `T`, e.g., a decaying transient.
-        Its main lobe spreads over three frequency bins, so `T` must span at least
-        three periods, or the DC component leaks to the result.
-
-    Returns
-    -------
-    complex
-        Complex amplitude of the frequency component.
+    The coefficient is computed over the last `n_periods` periods of the excitation
+    frequency `f_e` (Hz). The Blackman window suppresses the leakage from the
+    components that are not periodic in this time span, e.g., a decaying transient. It
+    is applied to the coefficients at the excitation frequency and at the two frequency
+    bins on both sides of it, so at least three periods are needed.
 
     """
-    if window and round(f * T) < 3:
+    f_0 = f_e / n_periods  # Width of the frequency bins
+    if not window:
+        return harmonics(t, x, f_0, n_periods)
+    if n_periods < 3:
         raise ValueError("The window needs a time span of at least three periods")
-    t_start = t[-1] - T
-
-    # Window of the last time span, starting from the value interpolated at t_start
-    k = np.searchsorted(t, t_start, side="right")
-    x_start = np.interp(t_start, t, np.real(x)) + 1j * np.interp(t_start, t, np.imag(x))
-    t = np.concatenate(([t_start], t[k:]))
-    x = np.concatenate(([x_start], x[k:]))
-
-    w = np.ones_like(t)
-    if window:
-        a = 2 * np.pi * (t - t_start) / T
-        w = 0.42 - 0.5 * np.cos(a) + 0.08 * np.cos(2 * a)  # Blackman window
-
-    # The integral of the window normalizes the amplitude
-    return 2 * trapezoid(w * x * np.exp(-2j * np.pi * f * t), t) / trapezoid(w, t)
+    k = np.arange(-2, 3)
+    w = WINDOW * np.exp(2j * np.pi * k * f_0 * t[-1])  # The window ends at t[-1]
+    return w @ harmonics(t, x, f_0, n_periods + k)
 
 
 def run_frequency_sweep(

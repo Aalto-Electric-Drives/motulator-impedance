@@ -1,7 +1,7 @@
 """
 Mechanical impedance of machine drives and output admittance of grid converters.
 
-The impedances are measured from motulator simulations by frequency sweeps: the
+The impedances are measured from *motulator* simulations by frequency sweeps: the
 system is simulated to its operating point, small-signal excitations are injected one
 frequency at a time, and the response is computed with the discrete Fourier
 transform. The package has a module for each system type::

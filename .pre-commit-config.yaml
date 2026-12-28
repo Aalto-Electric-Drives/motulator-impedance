@@ -11,7 +11,7 @@ repos:
 
   # Ruff formatter & linter
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.0
+    rev: v0.17.8
     hooks:
     - id: ruff
       args: [--fix]
@@ -24,7 +24,7 @@ repos:
     rev: v1.1.414
     hooks:
       - id: pyright
-        additional_dependencies: ["motulator>=0.31,<0.32", numpy, scipy, matplotlib, pytest, sphinx-gallery]
+        additional_dependencies: ["motulator>=0.32,<0.33", numpy, matplotlib, pytest]
         args:
         - --venvpath=./.venv
 

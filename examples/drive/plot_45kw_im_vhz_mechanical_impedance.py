@@ -16,18 +16,8 @@ from motulator.drive import model, utils
 
 from motulator_impedance import drive
 
-# %%
-# Compute base values based on the nominal values.
-
 nom = utils.NominalValues(U=400, I=81, f=50, P=45e3, tau=291)
 base = utils.BaseValues.from_nominal(nom, n_p=2)
-
-# %%
-# Configure the measurement.
-
-meas_cfg = drive.MeasurementCfg(
-    abs_w_e=0.002 * base.w_M, freqs=np.geomspace(1, 500, 50)
-)
 
 # %%
 # Configure the system model. The rotor speed is imposed, i.e., no mechanical system is
@@ -57,8 +47,11 @@ open_loop_ctrl = control.VHzControlSystem(control.OpenLoopVHzController(2, u_s_r
 # %%
 # Configure O-V/Hz control.
 
-cfg = control.ObserverBasedVHzControllerCfg(psi_s_nom=base.psi, i_s_max=1.5 * base.i)
-ovhz_ctrl = control.VHzControlSystem(control.ObserverBasedVHzController(par, cfg))
+reference_gen = control.FluxReferenceGenerator(
+    par, psi_s_nom=base.psi, i_s_max=1.5 * base.i
+)
+vhz_ctrl = control.ObserverBasedVHzController(par, reference_gen)
+ovhz_ctrl = control.VHzControlSystem(vhz_ctrl)
 ctrls = {"Open-loop V/Hz": open_loop_ctrl, "O-V/Hz": ovhz_ctrl}
 
 # %%
@@ -66,11 +59,15 @@ ctrls = {"Open-loop V/Hz": open_loop_ctrl, "O-V/Hz": ovhz_ctrl}
 # rotor speed, and plot the results.
 
 if __name__ == "__main__":
+    freqs = np.geomspace(1, 500, 50)
     results = {}
     for label, ctrl in ctrls.items():
         ctrl.set_speed_ref(w_M0)
-        results[label] = drive.measure_mechanical_impedance(mdl, ctrl, meas_cfg)
+        results[label] = drive.measure_mechanical_impedance(
+            mdl, ctrl, abs_w_e=0.002 * base.w_M, freqs=freqs
+        )
     drive.plot_mechanical_impedance(results)
+    plt.show()
 
 # %%
 # The phase of the mechanical impedance under open-loop V/Hz control is below -90°
